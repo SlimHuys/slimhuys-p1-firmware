@@ -5,3 +5,7 @@
 *.log
 include/secrets.h
 release/
+
+# Door de pioarduino-build gegenereerd (met .orig-backup), niet committen
+src/idf_component.yml
+src/idf_component.yml.orig
