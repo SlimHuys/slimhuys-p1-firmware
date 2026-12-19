@@ -1,0 +1,40 @@
+# Compileert beide hardware-varianten en draait de native tests bij elke
+# push naar een branch en elke pull request. Publiceert niets; releasen
+# blijft release.yml (alleen op een tag).
+name: build
+
+on:
+  push:
+    branches-ignore: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Native tests (request_guard)
+        run: c++ -std=c++17 -Wall -Wextra -Werror -Iinclude test/request_guard_test.cpp -o /tmp/rg && /tmp/rg
+
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.11'
+
+      - name: Install PlatformIO
+        run: pip install platformio
+
+      - name: Cache PlatformIO toolchains
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~/.platformio/.cache
+            ~/.platformio/packages
+            ~/.platformio/platforms
+          key: pio-${{ runner.os }}-${{ hashFiles('platformio.ini') }}
+
+      - name: Build firmware
+        run: pio run

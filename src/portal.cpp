@@ -1,3 +1,4 @@
+#include "bounded_sink.h"
 #include "portal.h"
 
 #include <ArduinoJson.h>
@@ -233,7 +234,19 @@ bool CaptivePortal::_claim() {
     serializeJson(req, reqBody);
 
     int status = http.POST(reqBody);
-    String respBody = http.getString();
+    // Begrensd lezen (include/bounded_sink.h): de claim-respons is een
+    // paar honderd bytes; meer is een kapotte of vijandige server.
+    String respBody;
+    if (status > 0) {
+        BoundedSink sink(4096);
+        int rc = http.writeToStream(&sink);
+        if (rc < 0 || sink.overflowed()) {
+            http.end();
+            _errorMsg = "Onverwacht antwoord van SlimHuys. Probeer 't zo nogmaals.";
+            return false;
+        }
+        respBody = sink.str();
+    }
     http.end();
 
     if (status != 200) {

@@ -1,3 +1,4 @@
+#include "request_guard.h"
 #include "management.h"
 
 #include <ArduinoJson.h>
@@ -21,8 +22,9 @@ void ManagementInterface::begin(Preferences* prefs, const String& version,
     _setupRoutes();
     // Headers die we willen kunnen lezen op _handleRoot — zonder dit returnt
     // _server.header() altijd lege string, ongeacht wat de client stuurde.
-    static const char* kCollectHeaders[] = {"If-None-Match"};
-    _server.collectHeaders(kCollectHeaders, 1);
+    // Origin voor request_guard (CSRF); Host leest de server zelf in.
+    static const char* kCollectHeaders[] = {"If-None-Match", "Origin"};
+    _server.collectHeaders(kCollectHeaders, 2);
     _server.begin();
 }
 
@@ -66,6 +68,14 @@ void ManagementInterface::recordParse(bool ok, const String& error) {
 }
 
 bool ManagementInterface::_requireAuth() {
+    // Eerst het CSRF/DNS-rebinding-hek (include/request_guard.h): ook met
+    // geldige basic auth mag een andere website geen actie uitvoeren.
+    if (!request_guard::requestAllowed(_server.hostHeader().c_str(),
+                                       _server.header("Origin").c_str())) {
+        _server.send(403, "text/plain; charset=utf-8",
+                     "Geweigerd: open de beheerpagina via het IP-adres of de .local-naam van de bridge.");
+        return false;
+    }
     if (_adminPass.isEmpty()) return true;  // niet geconfigureerd → open (defensief)
     if (!_server.authenticate(_adminUser.c_str(), _adminPass.c_str())) {
         _server.requestAuthentication(BASIC_AUTH, "SlimHuys P1-bridge", "Authentication required");
@@ -324,6 +334,10 @@ void ManagementInterface::_handleOtaUpload() {
     // Auth checken op start van upload — anders pakt de upload-handler chunks
     // op zonder dat de POST-handler überhaupt aangeroepen is.
     if (!_server.authenticate(_adminUser.c_str(), _adminPass.c_str())) return;
+    // Zelfde hek als _requireAuth: een firmware-upload vanaf een andere
+    // website is precies de aanval die het moet tegenhouden.
+    if (!request_guard::requestAllowed(_server.hostHeader().c_str(),
+                                       _server.header("Origin").c_str())) return;
 
     HTTPUpload& upload = _server.upload();
     if (upload.status == UPLOAD_FILE_START) {
@@ -666,6 +680,14 @@ function fmtAgo(ms) {
   return Math.floor(ms/3600000) + ' u geleden';
 }
 function dot(kind) { return '<span class="dot ' + kind + '"></span>'; }
+// Waarden van buiten (SSID's uit de lucht, foutmeldingen, release-notes) gaan
+// nooit rauw in innerHTML: een SSID als <img onerror=...> zou anders script
+// draaien in de beheer-UI, met de sessie van de beheerder.
+function esc(v) {
+  return String(v == null ? '' : v).replace(/[&<>"']/g, function(c) {
+    return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];
+  });
+}
 function fmtNum(n, dec) {
   if (n === undefined || n === null) return '—';
   return Number(n).toLocaleString('nl-NL', {minimumFractionDigits: dec, maximumFractionDigits: dec});
@@ -681,9 +703,9 @@ function refresh() {
       sigEl.textContent = '–';
     } else if (n.type === 'wifi') {
       var ethDiag = n.eth_link
-        ? (n.eth_ip && n.eth_ip !== '0.0.0.0' ? ' · ETH: ' + n.eth_ip : ' · ETH: link, geen IP')
+        ? (n.eth_ip && n.eth_ip !== '0.0.0.0' ? ' · ETH: ' + esc(n.eth_ip) : ' · ETH: link, geen IP')
         : ' · ETH: geen link';
-      netEl.innerHTML = dot('ok') + 'WiFi · ' + n.ssid + '<span style="color:#999;font-size:.85em">' + ethDiag + '</span>';
+      netEl.innerHTML = dot('ok') + 'WiFi · ' + esc(n.ssid) + '<span style="color:#999;font-size:.85em">' + ethDiag + '</span>';
       sigEl.textContent = n.rssi + ' dBm';
     } else {
       netEl.innerHTML = dot('err') + 'Geen verbinding';
@@ -698,12 +720,12 @@ function refresh() {
     if (p.last_parse_at_ms_ago < 0) {
       p1El.innerHTML = dot('idle') + 'Geen telegram ontvangen';
     } else if (p.last_parse_at_ms_ago > 5000) {
-      p1El.innerHTML = dot('warn') + 'Stil sinds ' + fmtAgo(p.last_parse_at_ms_ago);
+      p1El.innerHTML = dot('warn') + 'Stil sinds ' + esc(fmtAgo(p.last_parse_at_ms_ago));
     } else if ((p.consecutive_parse_fails || 0) >= 3) {
       // Pas rood na 3 fails op rij — voorkomt flikker bij occasionele DSMR-glitches
-      p1El.innerHTML = dot('err') + 'Parse-fout: ' + (p.last_parse_error || '?');
+      p1El.innerHTML = dot('err') + 'Parse-fout: ' + esc(p.last_parse_error || '?');
     } else {
-      p1El.innerHTML = dot('ok') + p.parse_ok_count + ' OK · ' + p.parse_fail_count + ' fout';
+      p1El.innerHTML = dot('ok') + esc(p.parse_ok_count) + ' OK · ' + esc(p.parse_fail_count) + ' fout';
     }
 
     function renderPush(el, x, idleLabel) {
@@ -713,8 +735,8 @@ function refresh() {
       }
       var ok = (x.last_status === 200 || x.last_status === 202);
       el.innerHTML = dot(ok ? 'ok' : 'err')
-        + 'HTTP ' + x.last_status + ' · ' + fmtAgo(x.last_at_ms_ago)
-        + ' (' + x.push_ok_count + '/' + (x.push_ok_count + x.push_fail_count) + ')';
+        + 'HTTP ' + esc(x.last_status) + ' · ' + esc(fmtAgo(x.last_at_ms_ago))
+        + ' (' + esc(x.push_ok_count) + '/' + esc(x.push_ok_count + x.push_fail_count) + ')';
     }
     renderPush(document.getElementById('api'),       d.api,      'Nog niet gepusht');
     renderPush(document.getElementById('water-api'), d.water,    'Nog niet gepusht');
@@ -744,7 +766,7 @@ function refresh() {
       document.getElementById('ota-channel').textContent = d.ota.channel || 'stable';
       var avail = d.ota.available_version;
       if (avail && avail !== d.version) {
-        document.getElementById('ota-available').innerHTML = dot('warn') + 'v' + avail + (d.ota.available_notes ? ' · ' + d.ota.available_notes : '');
+        document.getElementById('ota-available').innerHTML = dot('warn') + 'v' + esc(avail) + (d.ota.available_notes ? ' · ' + esc(d.ota.available_notes) : '');
       } else {
         document.getElementById('ota-available').innerHTML = dot('ok') + 'Up-to-date';
       }

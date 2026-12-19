@@ -1372,7 +1372,10 @@ void setup() {
     management.setSafeMode(safeMode);
     Serial.printf("Management UI: http://%s/\n",
         ethConnected ? ETH.localIP().toString().c_str() : WiFi.localIP().toString().c_str());
-    Serial.printf("  ↳ login: admin / %s\n", adminPass.c_str());
+    // Wachtwoord nooit op serial: wie de kast open heeft of een logkabel
+    // aansluit, zou het anders zo kunnen aflezen. Het staat in de SlimHuys-
+    // app onder Integraties → "Toon gegevens".
+    Serial.println("  ↳ login: admin / (wachtwoord: zie SlimHuys-app → Integraties)");
 
     // Upload host+creds naar SlimHuys zodat de SPA "Toon gegevens" kan tonen.
     // Idempotent — interne check skipt als IP onveranderd is t.o.v. NVS én

@@ -1,3 +1,4 @@
+#include "bounded_sink.h"
 #include "updater.h"
 
 #include <ArduinoJson.h>
@@ -110,8 +111,16 @@ OtaUpdater::Result OtaUpdater::checkNow() {
         return _lastResult;
     }
 
-    String body = http.getString();
+    // Begrensd lezen (include/bounded_sink.h): het manifest is ~1 kB.
+    BoundedSink sink(16384);
+    int rc = http.writeToStream(&sink);
     http.end();
+    if (rc < 0 || sink.overflowed()) {
+        diagLog("OTA: manifest te groot of afgebroken (%d)", rc);
+        _lastResult = Result::ERROR_MANIFEST;
+        return _lastResult;  // geen _lastCheckAt → retry na 5min
+    }
+    const String& body = sink.str();
 
     JsonDocument doc;
     if (deserializeJson(doc, body)) {
