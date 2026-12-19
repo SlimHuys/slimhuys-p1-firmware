@@ -1,3 +1,7 @@
+#include "bounded_sink.h"
+#include "trust.h"
+#include "url_guard.h"
+#include <WiFiClientSecure.h>
 #include "portal.h"
 
 #include <ArduinoJson.h>
@@ -221,8 +225,12 @@ void CaptivePortal::_processBackground() {
 }
 
 bool CaptivePortal::_claim() {
+    // Claim met TLS-controle (trust.h). De base_url uit het antwoord wordt
+    // daarnaast apart gecontroleerd (url_guard.h).
+    WiFiClientSecure tls;
+    applyTrust(tls);
     HTTPClient http;
-    http.begin(_claimUrl);
+    http.begin(tls, _claimUrl);
     http.addHeader("Content-Type", "application/json");
     http.addHeader("Accept", "application/json");
     http.addHeader("User-Agent", "slimhuys-p1/" FIRMWARE_VERSION);
@@ -233,7 +241,19 @@ bool CaptivePortal::_claim() {
     serializeJson(req, reqBody);
 
     int status = http.POST(reqBody);
-    String respBody = http.getString();
+    // Begrensd lezen (include/bounded_sink.h): de claim-respons is een
+    // paar honderd bytes; meer is een kapotte of vijandige server.
+    String respBody;
+    if (status > 0) {
+        BoundedSink sink(4096);
+        int rc = http.writeToStream(&sink);
+        if (rc < 0 || sink.overflowed()) {
+            http.end();
+            _errorMsg = "Onverwacht antwoord van SlimHuys. Probeer 't zo nogmaals.";
+            return false;
+        }
+        respBody = sink.str();
+    }
     http.end();
 
     if (status != 200) {
@@ -258,6 +278,13 @@ bool CaptivePortal::_claim() {
     _baseUrl = resp["base_url"].as<String>();
     if (_apiKey.isEmpty() || _baseUrl.isEmpty()) {
         _errorMsg = "Server-response mist api_key of base_url.";
+        return false;
+    }
+    if (!url_guard::isTrustedBaseUrl(_baseUrl.c_str())) {
+        // Een vervalst antwoord mag de key niet naar een andere server sturen.
+        _apiKey = "";
+        _baseUrl = "";
+        _errorMsg = "Onverwacht serveradres in het antwoord. Probeer 't zo nogmaals.";
         return false;
     }
 

@@ -1,3 +1,5 @@
+# Actions op commit-SHA gepind: deze workflow bouwt de firmware die via OTA
+# naar elke bridge gaat; een gekaapte tag mag daar geen code in krijgen.
 name: release
 
 on:
@@ -11,9 +13,9 @@ jobs:
     permissions:
       contents: write  # nodig voor softprops/action-gh-release
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: '3.11'
 
@@ -21,13 +23,13 @@ jobs:
         run: pip install platformio
 
       - name: Cache PlatformIO toolchains
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
-          path: |
-            ~/.platformio/.cache
-            ~/.platformio/packages
-            ~/.platformio/platforms
-          key: pio-${{ runner.os }}-${{ hashFiles('platformio.ini') }}
+          # Alleen de downloads. packages/platforms cachen zonder ~/.platformio/penv
+          # liet pioarduino z'n Python-deps (intelhex) overslaan: build stuk
+          # (19-12-2026). Nieuwe key, zodat de kapotte cache niet terugkomt.
+          path: ~/.platformio/.cache
+          key: pio-dl-v2-${{ runner.os }}-${{ hashFiles('platformio.ini') }}
 
       - name: Build firmware
         run: pio run
@@ -81,15 +83,39 @@ jobs:
 
           ls -lh release/
 
+      - name: Onderteken OTA-images (ECDSA P-256, zie include/trust.h)
+        env:
+          OTA_SIGNING_KEY: ${{ secrets.OTA_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          umask 077
+          if [ -z "${OTA_SIGNING_KEY}" ]; then
+            echo "OTA_SIGNING_KEY ontbreekt: bridges weigeren onondertekende firmware" >&2
+            exit 1
+          fi
+          KEY="$RUNNER_TEMP/ota-signing.pem"
+          printf '%s\n' "$OTA_SIGNING_KEY" > "$KEY"
+          for v in v3 v4; do
+            f="release/firmware-$v.bin"
+            openssl dgst -sha256 -sign "$KEY" -out "$RUNNER_TEMP/$v.sig" "$f"
+            # Direct terugcontroleren met de publieke sleutel die in de
+            # firmware zit: een verkeerde secret mag nooit een release worden.
+            openssl dgst -sha256 -verify keys/ota-signing.pub.pem -signature "$RUNNER_TEMP/$v.sig" "$f"
+            base64 -w0 "$RUNNER_TEMP/$v.sig" > "$f.sig"
+          done
+          rm -f "$KEY"
+
       - name: Publish GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
           files: |
             release/firmware-v3.bin
             release/firmware-v3.bin.sha256
+            release/firmware-v3.bin.sig
             release/firmware-merged-v3.bin
             release/firmware-v4.bin
             release/firmware-v4.bin.sha256
+            release/firmware-v4.bin.sig
             release/firmware-merged-v4.bin
             release/manifest.json
           generate_release_notes: true

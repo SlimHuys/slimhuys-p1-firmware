@@ -1,3 +1,5 @@
+#include "bounded_sink.h"
+#include "trust.h"
 #include "updater.h"
 
 #include <ArduinoJson.h>
@@ -74,7 +76,7 @@ OtaUpdater::Result OtaUpdater::checkNow() {
     }
 
     WiFiClientSecure mc;
-    mc.setInsecure();
+    applyTrust(mc);  // rootbundel (trust.h)
     HTTPClient http;
     http.setTimeout(15000);
     http.begin(mc, _baseUrl + "/v1/firmware/manifest");
@@ -110,8 +112,16 @@ OtaUpdater::Result OtaUpdater::checkNow() {
         return _lastResult;
     }
 
-    String body = http.getString();
+    // Begrensd lezen (include/bounded_sink.h): het manifest is ~1 kB.
+    BoundedSink sink(16384);
+    int rc = http.writeToStream(&sink);
     http.end();
+    if (rc < 0 || sink.overflowed()) {
+        diagLog("OTA: manifest te groot of afgebroken (%d)", rc);
+        _lastResult = Result::ERROR_MANIFEST;
+        return _lastResult;  // geen _lastCheckAt → retry na 5min
+    }
+    const String& body = sink.str();
 
     JsonDocument doc;
     if (deserializeJson(doc, body)) {
@@ -123,6 +133,7 @@ OtaUpdater::Result OtaUpdater::checkNow() {
     String targetVersion = doc["version"].as<String>();
     String url = doc["url"].as<String>();
     String sha256 = doc["sha256"].as<String>();
+    String signature = doc["signature"].as<String>();
     _availableVersion = targetVersion;
     _availableNotes = doc["notes"].as<String>();
     _channel = doc["channel"].as<String>();
@@ -145,6 +156,16 @@ OtaUpdater::Result OtaUpdater::checkNow() {
         return _lastResult;
     }
 
+    if (signature.isEmpty() || signature == "null") {
+        // Sinds deze versie alleen ondertekende firmware (trust.h). Een
+        // onondertekende release wordt overgeslagen; lokaal uploaden via de
+        // beheerpagina blijft mogelijk.
+        diagLog("OTA: manifest zonder handtekening, update overgeslagen");
+        _lastCheckAt = checkStarted;  // pas weer na het normale interval
+        _lastResult = Result::ERROR_SIGNATURE;
+        return _lastResult;
+    }
+
     Serial.printf("OTA: update beschikbaar %s → %s (channel %s)\n",
         _currentVersion.c_str(), targetVersion.c_str(), _channel.c_str());
 
@@ -155,16 +176,18 @@ OtaUpdater::Result OtaUpdater::checkNow() {
             diagLog("OTA: download poging %d/3...", attempt);
             delay(5000);
         }
-        _lastResult = _downloadAndFlash(url, sha256);
+        _lastResult = _downloadAndFlash(url, sha256, signature);
         if (_lastResult != Result::ERROR_DOWNLOAD) break;
     }
     return _lastResult;
 }
 
-OtaUpdater::Result OtaUpdater::_downloadAndFlash(const String& url, const String& expectedSha) {
+OtaUpdater::Result OtaUpdater::_downloadAndFlash(const String& url, const String& expectedSha, const String& signature) {
     // GitHub Releases stuurt een 302 naar release-assets.githubusercontent.com.
     // HTTPC_FORCE_FOLLOW_REDIRECTS opent per hop een nieuwe verbinding —
     // geen TLS-sessie hergebruik — en werkt correct cross-domain.
+    // Download bewust zonder TLS-controle: de handtekening hieronder bewaakt
+    // de inhoud, waar het bestand ook vandaan komt (proxy, GitHub, CDN).
     WiFiClientSecure dc;
     dc.setInsecure();
     HTTPClient http;
@@ -260,6 +283,15 @@ OtaUpdater::Result OtaUpdater::_downloadAndFlash(const String& url, const String
         Update.abort();
         http.end();
         return Result::ERROR_HASH;
+    }
+
+    // Handtekening vóór Update.end(true): pas daarna wordt de nieuwe image
+    // opstartbaar. Zonder geldige handtekening blijft de huidige firmware.
+    if (!verifyOtaSignature(hash, signature)) {
+        diagLog("OTA: handtekening ongeldig, update afgebroken");
+        Update.abort();
+        http.end();
+        return Result::ERROR_SIGNATURE;
     }
 
     if (!Update.end(true)) {
