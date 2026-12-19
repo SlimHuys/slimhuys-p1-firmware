@@ -48,6 +48,8 @@
 #include <Preferences.h>
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
+#include "trust.h"
+#include "url_guard.h"
 #include <lwip/dns.h>
 #include <Wire.h>
 #include <dsmr.h>
@@ -626,6 +628,7 @@ void onNetworkEvent(WiFiEvent_t event) {
             ethDhcpRefreshNeeded = true;  // loop triggert DHCP-refresh
             break;
         case ARDUINO_EVENT_ETH_GOT_IP:
+            startTimeSync();  // klok voor diagnose (trust.h)
             diagLog("ETH: IP %s", ETH.localIP().toString().c_str());
             ethConnected = true;
             forceSecureClientReset = true;
@@ -661,6 +664,7 @@ void onNetworkEvent(WiFiEvent_t event) {
             diagLog("WiFi: verbinding verloren");
             break;
         case ARDUINO_EVENT_WIFI_STA_GOT_IP:
+            startTimeSync();
             wifiDns[0] = WiFi.dnsIP(0);
             wifiDns[1] = WiFi.dnsIP(1);
             diagLog("WiFi: IP %s dns=%s", WiFi.localIP().toString().c_str(),
@@ -942,6 +946,8 @@ void pushWorkerTask(void* /*param*/) {
             secureClient.stop();
         }
 
+        // TLS-controle tegen de rootbundel (trust.h), ook zonder klok.
+        applyTrust(secureClient);
         http.begin(secureClient, job->url);
         http.addHeader("Authorization", "Bearer " + apiKey);
         http.addHeader("Content-Type", "application/json");
@@ -1183,9 +1189,9 @@ void setup() {
         setLedMode(LedMode::ERROR);
     }
 
-    // Persistente HTTPS-client zonder cert-pinning (slimhuys.nl is publieke
-    // CA, een MITM op het lokale net is niet ons dreigingsmodel).
-    secureClient.setInsecure();
+    // TLS-controle gaat via applyTrust() (include/trust.h): altijd tegen de
+    // rootbundel. Was setInsecure(): wie het verkeer onderschepte las de
+    // API-key mee.
 
     // WDT-timeout uitbreiden naar 30s vóórdat push-worker zich aanmeldt.
     // Arduino-ESP32 pre-initialiseert de TWDT met CONFIG_ESP_TASK_WDT_TIMEOUT_S
@@ -1222,6 +1228,11 @@ void setup() {
     prefs.begin("slimhuys", false);
     apiKey = prefs.getString("api_key", "");
     baseUrl = prefs.getString("base_url", SLIMHUYS_BASE_URL);
+    // Alleen https op (een subdomein van) slimhuys.nl: de API-key gaat hierheen.
+    if (!url_guard::isTrustedBaseUrl(baseUrl.c_str())) {
+        Serial.printf("base_url '%s' niet vertrouwd, terug naar standaard\n", baseUrl.c_str());
+        baseUrl = SLIMHUYS_BASE_URL;
+    }
     waterPulseCount = prefs.getUInt("water_l", 0);
     lastPersistedTotal = waterPulseCount;  // start in sync met NVS
     lastPushedLeakState = prefs.getBool("leak_state", false);
@@ -1322,6 +1333,7 @@ void setup() {
 
         apiKey = portal.apiKey();
         baseUrl = portal.baseUrl();
+        if (!url_guard::isTrustedBaseUrl(baseUrl.c_str())) baseUrl = SLIMHUYS_BASE_URL;
         prefs.putString("api_key", apiKey);
         prefs.putString("base_url", baseUrl);
         // WiFi-creds alleen bewaren als de gebruiker ze heeft ingevuld —

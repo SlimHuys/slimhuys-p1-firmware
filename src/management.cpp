@@ -1,4 +1,5 @@
 #include "request_guard.h"
+#include "trust.h"
 #include "management.h"
 
 #include <ArduinoJson.h>
@@ -199,6 +200,7 @@ void ManagementInterface::_handleStatus() {
     leak["push_fail_count"] = _leakPushFail;
 
     doc["safe_mode"] = _safeMode;
+    doc["clock_synced"] = clockIsSane();
     doc["water_leak"] = _leakDetected;
     doc["water_flow_lpm"] = _waterFlowLpm;
 
@@ -317,6 +319,7 @@ void ManagementInterface::_handleCheckUpdate() {
         case OtaUpdater::Result::ERROR_MANIFEST: doc["status"] = "error"; doc["error"] = "manifest"; break;
         case OtaUpdater::Result::ERROR_DOWNLOAD: doc["status"] = "error"; doc["error"] = "download"; break;
         case OtaUpdater::Result::ERROR_HASH: doc["status"] = "error"; doc["error"] = "hash_mismatch"; break;
+        case OtaUpdater::Result::ERROR_SIGNATURE: doc["status"] = "error"; doc["error"] = "signature"; break;
         case OtaUpdater::Result::ERROR_FLASH: doc["status"] = "error"; doc["error"] = "flash"; break;
     }
     if (!_updater->availableVersion().isEmpty()) {

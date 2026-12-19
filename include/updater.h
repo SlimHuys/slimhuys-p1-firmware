@@ -32,6 +32,7 @@ public:
         ERROR_MANIFEST,
         ERROR_DOWNLOAD,
         ERROR_HASH,
+        ERROR_SIGNATURE,      // handtekening ontbreekt of klopt niet (trust.h)
         ERROR_FLASH,
     };
 
@@ -71,5 +72,5 @@ private:
 
     bool _validMarked = false;
 
-    Result _downloadAndFlash(const String& url, const String& expectedSha);
+    Result _downloadAndFlash(const String& url, const String& expectedSha, const String& signature);
 };

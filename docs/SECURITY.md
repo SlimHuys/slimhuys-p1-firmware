@@ -17,33 +17,47 @@ Ronde van 19-12-2026 (branch `security/2026-12-audit`, nog niet uitgebracht).
 wachtwoorden (gecontroleerd), wel netwerk- en meterinformatie voor wie op het
 thuisnetwerk zit.
 
-Native test draaien: `c++ -std=c++17 -Iinclude test/request_guard_test.cpp -o /tmp/rg && /tmp/rg`.
+Native tests draaien: `c++ -std=c++17 -Iinclude test/request_guard_test.cpp -o /tmp/rg && /tmp/rg` (idem `url_guard_test.cpp`).
 
-## Open — vraagt een hardwaretest vóór een OTA-release
+## TLS-controle en ondertekende OTA (zelfde branch, vraagt een hardwaretest)
 
 Deze punten raken de verbinding met de server. Een fout erin kan de hele vloot
 onbereikbaar maken, en een bridge zonder werkende OTA is alleen nog via USB te
-herstellen. Daarom niet in deze ronde.
+herstellen. **Eerst testen op een eigen v3- én v4-bridge** (claim, push,
+OTA met een ondertekende release, lokale upload) vóór een release.
 
-1. **TLS-controle (nu `setInsecure()`)** in `updater.cpp` (manifest + download),
-   `main.cpp` (push) en `portal.cpp` (claim). Gevolg nu: wie het verkeer kan
-   onderscheppen (bv. een kwaadaardig wifi-netwerk of DNS) leest de API-key en
-   het beheerwachtwoord en kan een eigen firmware aanbieden.
-   Plan: een kleine CA-bundel in de firmware (ISRG Root X1 + X2 voor Let's
-   Encrypt, plus één reserve-root), via `WiFiClientSecure::setCACert`. Nooit
-   een leaf-certificaat pinnen (verloopt elke 90 dagen). Klok: TLS-controle
-   heeft de juiste tijd nodig, dus eerst NTP; zonder tijd niet pushen.
-2. **Ondertekende OTA.** Ed25519-publieke sleutel in de firmware; het
-   manifest van `/v1/firmware/manifest` krijgt per bestand een `sha256` en een
-   `signature` over (versie, bestand, sha256). De bridge controleert de
-   handtekening vóór `Update.end(true)`. De privésleutel staat alleen in
-   1Password en in een GitHub-secret van release.yml (beslissing Robin).
-   Een eerste release moet beide vormen accepteren (overgang).
-3. **`base_url` uit de claim-respons** (`portal.cpp`) alleen accepteren als
-   `https://` op `*.slimhuys.nl`.
-4. **Open setup-AP zonder tijdslimiet.** Voorstel: na 30 minuten zonder
-   geslaagde claim de AP uit en opnieuw proberen na een herstart of
-   knopdruk. Raakt bestaande installatiestappen, dus eerst afstemmen.
+| Punt | Wat | Waar |
+|---|---|---|
+| TLS-controle | Push, claim en OTA-manifest controleren het servercertificaat tegen een eigen rootbundel (ISRG Root X1 + X2 voor Let's Encrypt, USERTrust RSA + ECC voor Caddy's ZeroSSL-terugval). Geen leaf-pinning. Was `setInsecure()`: wie het verkeer onderschepte las de API-key mee. | `include/trust.h`, `src/trust.cpp` |
+| Klok | mbedTLS in arduino-esp32 is gebouwd zonder `MBEDTLS_HAVE_TIME_DATE`: het controleert keten en hostnaam, niet de geldigheidsdatum. De controle werkt dus ook zonder NTP, en er is bewust **geen** terugval op ongecontroleerd (dan zou het blokkeren van NTP de controle uitzetten). `trust.cpp` breekt de build af als een framework-update de datumcontrole aanzet. NTP draait wel (pool.ntp.org, Cloudflare, Google) voor `clock_synced` in `/api/status`. | `src/trust.cpp` |
+| Ondertekende OTA | De bridge accepteert alleen een update als het manifest een `signature` heeft (ECDSA P-256 over de sha256 van de image, base64-DER) die klopt met de ingebouwde publieke sleutel (`keys/ota-signing.pub.pem`). Controle vóór `Update.end(true)`; mislukt = afbreken, oude firmware blijft. Geen of foute handtekening = status `signature`. De download zelf mag ongecontroleerd (proxy/GitHub/CDN): sha256 én handtekening bewaken de inhoud. | `include/ota_verify.h`, `src/updater.cpp` |
+| Sleutelbeheer | Privésleutel alleen in 1Password (vault 4Base.nl, "SlimHuys — P1-firmware OTA-signeersleutel (ECDSA P-256)") en als GitHub-secret `OTA_SIGNING_KEY`. `release.yml` ondertekent `firmware-v3/v4.bin`, controleert tegen de publieke sleutel in de repo en zet `.bin.sig` bij de release; zonder secret faalt de release. | `.github/workflows/release.yml` |
+| Backend | `/v1/firmware/manifest` (slimhuys-app, commit 7595641) geeft `signature` door uit de `.sig`-sidecar. Oude releases zonder sidecar: veld ontbreekt, oude firmware werkt door. | slimhuys-app |
+| base_url | Uit NVS en uit de claim-respons alleen `https://` op `slimhuys.nl` of een subdomein, zonder poort, pad of userinfo; anders de standaard. | `include/url_guard.h`, test `test/url_guard_test.cpp` |
+
+Gevolgen:
+
+- **Vanaf de eerste versie met deze code moet elke release ondertekend zijn**;
+  `release.yml` doet dat. Sleutel kwijt = geen OTA meer voor die vloot, alleen
+  nog USB of de lokale upload.
+- **De lokale upload** via de beheerpagina (login + `request_guard`) blijft
+  zonder handtekening: dat is het herstelpad.
+- Een nieuwe sleutel uitrollen = eerst een (met de oude sleutel ondertekende)
+  firmware met de nieuwe publieke sleutel, daarna pas wisselen.
+- Andere CA dan Let's Encrypt/ZeroSSL voor `*.slimhuys.nl` = eerst een
+  firmware met die root uitrollen, anders stopt de push.
+
+CI (`build.yml`) draait de native tests, controleert dat de sleutel in
+`trust.cpp` gelijk is aan `keys/ota-signing.pub.pem`, en test de
+handtekeningcontrole echt: openssl ondertekent, mbedTLS (`ota_verify.h`)
+controleert, en weigert een andere sleutel, een gewijzigde image en een
+kapotte of lege handtekening.
+
+## Nog open
+
+- **Open setup-AP zonder tijdslimiet.** Voorstel: na 30 minuten zonder
+  geslaagde claim de AP uit en opnieuw proberen na een herstart of
+  knopdruk. Raakt bestaande installatiestappen, dus eerst afstemmen.
 
 Uitrolvolgorde: eigen testbridge (v3 én v4) → bèta-kanaal → een week kijken
 naar push-statussen in de admin → stabiel kanaal.
