@@ -25,11 +25,11 @@ jobs:
       - name: Cache PlatformIO toolchains
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
-          path: |
-            ~/.platformio/.cache
-            ~/.platformio/packages
-            ~/.platformio/platforms
-          key: pio-${{ runner.os }}-${{ hashFiles('platformio.ini') }}
+          # Alleen de downloads. packages/platforms cachen zonder ~/.platformio/penv
+          # liet pioarduino z'n Python-deps (intelhex) overslaan: build stuk
+          # (19-12-2026). Nieuwe key, zodat de kapotte cache niet terugkomt.
+          path: ~/.platformio/.cache
+          key: pio-dl-v2-${{ runner.os }}-${{ hashFiles('platformio.ini') }}
 
       - name: Build firmware
         run: pio run
